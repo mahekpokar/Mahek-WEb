@@ -357,7 +357,7 @@ export function RegimeTerminal() {
             className="hidden items-center gap-1 rounded border border-[#1E2638] bg-[#151B28] px-2 py-0.5 text-[#8B949E] xl:inline-flex"
           >
             <ShieldCheck className="h-3.5 w-3.5 text-[#38BDF8]" />
-            CF /stream
+            Caddy /stream
           </div>
         </div>
       </header>
