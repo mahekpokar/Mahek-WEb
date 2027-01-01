@@ -40,21 +40,19 @@ function isStrongBar(b: CandleBar): boolean {
   return b.gatePass !== false;
 }
 
-type DirClass = 0 | 1 | 2 | 3;
-
-interface ArrowStyle {
-  dir: "up" | "down";
+interface PillStyle {
+  kind: "up" | "down" | "chop";
   glyphColor: string;
   textColor: string;
   borderColor: string;
   bgColor: string;
 }
 
-function getArrowStyle(cls: DirClass): ArrowStyle {
+function getPillStyle(cls: HorizonPrediction["topClass"]): PillStyle {
   switch (cls) {
     case 0:
       return {
-        dir: "up",
+        kind: "up",
         glyphColor: "rgba(34, 197, 94, 1)",
         textColor: "#4ADE80",
         borderColor: "rgba(34, 197, 94, 0.9)",
@@ -62,7 +60,7 @@ function getArrowStyle(cls: DirClass): ArrowStyle {
       };
     case 1:
       return {
-        dir: "up",
+        kind: "up",
         glyphColor: "rgba(34, 197, 94, 0.5)",
         textColor: "rgba(74, 222, 128, 0.65)",
         borderColor: "rgba(34, 197, 94, 0.45)",
@@ -70,7 +68,7 @@ function getArrowStyle(cls: DirClass): ArrowStyle {
       };
     case 2:
       return {
-        dir: "down",
+        kind: "down",
         glyphColor: "rgba(239, 68, 68, 1)",
         textColor: "#F87171",
         borderColor: "rgba(239, 68, 68, 0.9)",
@@ -78,42 +76,22 @@ function getArrowStyle(cls: DirClass): ArrowStyle {
       };
     case 3:
       return {
-        dir: "down",
+        kind: "down",
         glyphColor: "rgba(239, 68, 68, 0.5)",
         textColor: "rgba(248, 113, 113, 0.65)",
         borderColor: "rgba(239, 68, 68, 0.45)",
         bgColor: "rgba(45, 15, 18, 0.72)",
       };
+    case 4:
+    default:
+      return {
+        kind: "chop",
+        glyphColor: "#64748B",
+        textColor: "#94A3B8",
+        borderColor: "rgba(100, 116, 139, 0.6)",
+        bgColor: "rgba(23, 30, 43, 0.92)",
+      };
   }
-}
-
-function resolveDirection(pred: HorizonPrediction): {
-  dirCls: DirClass;
-  side: "above" | "below";
-  pct: number;
-  isChopDominant: boolean;
-} {
-  const isChopDominant = pred.topClass === 4;
-  let dirCls: DirClass;
-
-  if (pred.topClass !== 4) {
-    dirCls = pred.topClass;
-  } else {
-    let best: DirClass = 0;
-    for (const c of [1, 2, 3] as DirClass[]) {
-      if (pred.probs[c] > pred.probs[best]) {
-        best = c;
-      }
-    }
-    dirCls = best;
-  }
-
-  return {
-    dirCls,
-    side: dirCls === 0 || dirCls === 1 ? "above" : "below",
-    pct: pred.probs[dirCls],
-    isChopDominant,
-  };
 }
 
 export function ChartCanvas({
@@ -278,7 +256,7 @@ export function ChartCanvas({
       ctx.restore();
     }
 
-    // 3. Last-candle 30m / 60m direction arrow pills
+    // 3. Last-candle 30m / 60m direction & chop pills
     if (lastX >= -40 && lastX <= plotW + 40) {
       const lastBar = curBars[lastIdx];
       const yHigh = candleSeries.priceToCoordinate(lastBar.high);
@@ -286,18 +264,23 @@ export function ChartCanvas({
 
       if (yHigh !== null && yLow !== null) {
         const aboveList: HorizonPrediction[] = [];
+        const midList: HorizonPrediction[] = [];
         const belowList: HorizonPrediction[] = [];
         const show30 = curHorizon === "30m" || curHorizon === "both";
         const show60 = curHorizon === "60m" || curHorizon === "both";
 
-        if (show30) {
-          const r30 = resolveDirection(curH30);
-          (r30.side === "above" ? aboveList : belowList).push(curH30);
-        }
-        if (show60) {
-          const r60 = resolveDirection(curH60);
-          (r60.side === "above" ? aboveList : belowList).push(curH60);
-        }
+        const bucket = (pred: HorizonPrediction) => {
+          if (pred.topClass === 0 || pred.topClass === 1) {
+            aboveList.push(pred);
+          } else if (pred.topClass === 2 || pred.topClass === 3) {
+            belowList.push(pred);
+          } else {
+            midList.push(pred);
+          }
+        };
+
+        if (show30) bucket(curH30);
+        if (show60) bucket(curH60);
 
         const pillH = 20;
         const wickGap = 8;
@@ -306,14 +289,19 @@ export function ChartCanvas({
         const maxBottom = Math.floor(plotH * 0.80);
 
         const drawPill = (pred: HorizonPrediction, pillY: number) => {
-          const resolved = resolveDirection(pred);
-          const style = getArrowStyle(resolved.dirCls);
-          const label = `${pred.horizon} ${Math.round(resolved.pct)}%`;
+          const style = getPillStyle(pred.topClass);
+          const pct = Math.round(pred.confidence);
+          const label =
+            style.kind === "chop"
+              ? `${pred.horizon} CHOP ${pct}%`
+              : `${pred.horizon} ${pct}%`;
+
           ctx.save();
           ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
           const padX = 7;
-          const glyphW = 8;
-          const glyphGap = 5;
+          const hasArrow = style.kind !== "chop";
+          const glyphW = hasArrow ? 8 : 0;
+          const glyphGap = hasArrow ? 5 : 0;
           const textW = ctx.measureText(label).width;
           const pillW = Math.ceil(padX + glyphW + glyphGap + textW + padX);
           const pillX = Math.max(
@@ -324,29 +312,28 @@ export function ChartCanvas({
           ctx.fillStyle = style.bgColor;
           ctx.strokeStyle = style.borderColor;
           ctx.lineWidth = 1;
-          ctx.setLineDash(resolved.isChopDominant ? [2, 2] : []);
           ctx.beginPath();
           ctx.roundRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1, 4);
           ctx.fill();
           ctx.stroke();
-          ctx.setLineDash([]);
 
-          // Crisp geometric arrow (immune to font baseline shifts)
-          const gx = pillX + padX + glyphW / 2;
           const gy = pillY + pillH / 2;
-          ctx.fillStyle = style.glyphColor;
-          ctx.beginPath();
-          if (style.dir === "up") {
-            ctx.moveTo(gx, gy - 4);
-            ctx.lineTo(gx + 4, gy + 3);
-            ctx.lineTo(gx - 4, gy + 3);
-          } else {
-            ctx.moveTo(gx, gy + 4);
-            ctx.lineTo(gx + 4, gy - 3);
-            ctx.lineTo(gx - 4, gy - 3);
+          if (hasArrow) {
+            const gx = pillX + padX + glyphW / 2;
+            ctx.fillStyle = style.glyphColor;
+            ctx.beginPath();
+            if (style.kind === "up") {
+              ctx.moveTo(gx, gy - 4);
+              ctx.lineTo(gx + 4, gy + 3);
+              ctx.lineTo(gx - 4, gy + 3);
+            } else {
+              ctx.moveTo(gx, gy + 4);
+              ctx.lineTo(gx + 4, gy - 3);
+              ctx.lineTo(gx - 4, gy - 3);
+            }
+            ctx.closePath();
+            ctx.fill();
           }
-          ctx.closePath();
-          ctx.fill();
 
           ctx.fillStyle = style.textColor;
           ctx.textBaseline = "middle";
@@ -355,12 +342,32 @@ export function ChartCanvas({
           ctx.restore();
         };
 
+        let midTop = 0;
+        let midBottom = 0;
+        if (midList.length > 0) {
+          const n = midList.length;
+          const totalH = n * pillH + (n - 1) * stackGap;
+          const yMid = (yHigh + yLow) / 2;
+          midTop = Math.max(
+            minTop,
+            Math.min(Math.round(yMid - totalH / 2), maxBottom - totalH)
+          );
+          midBottom = midTop + totalH;
+          midList.forEach((pred, i) => {
+            drawPill(pred, Math.round(midTop + i * (pillH + stackGap)));
+          });
+        }
+
         if (aboveList.length > 0) {
           const n = aboveList.length;
           const totalH = n * pillH + (n - 1) * stackGap;
+          const anchorBottom =
+            midList.length > 0
+              ? Math.min(yHigh - wickGap, midTop - stackGap)
+              : yHigh - wickGap;
           const topOfStack = Math.max(
             minTop,
-            Math.min(yHigh - wickGap - totalH, maxBottom - totalH)
+            Math.min(anchorBottom - totalH, maxBottom - totalH)
           );
           aboveList.forEach((pred, i) => {
             // index 0 (30m) sits closest to the wick
@@ -371,9 +378,13 @@ export function ChartCanvas({
         if (belowList.length > 0) {
           const n = belowList.length;
           const totalH = n * pillH + (n - 1) * stackGap;
+          const anchorTop =
+            midList.length > 0
+              ? Math.max(yLow + wickGap, midBottom + stackGap)
+              : yLow + wickGap;
           const topOfStack = Math.max(
             minTop,
-            Math.min(yLow + wickGap, maxBottom - totalH)
+            Math.min(anchorTop, maxBottom - totalH)
           );
           belowList.forEach((pred, i) => {
             // index 0 (30m) sits closest to the wick
@@ -397,7 +408,7 @@ export function ChartCanvas({
     chart.priceScale("right").applyOptions({ autoScale: true });
     chart.timeScale().setVisibleLogicalRange({
       from: -0.5,
-      to: count + 14,
+      to: count + 18,
     });
     scheduleDraw();
   }, [scheduleDraw]);
@@ -431,7 +442,7 @@ export function ChartCanvas({
         borderColor: "#1E2638",
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 14,
+        rightOffset: 18,
       },
       width: el.clientWidth,
       height: el.clientHeight,
