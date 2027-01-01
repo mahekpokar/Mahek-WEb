@@ -167,6 +167,53 @@ function HorizonCard({
   );
 }
 
+type GateVerdict = "ALLOW LONG" | "ALLOW SHORT" | "BLOCKED";
+
+interface HorizonGateResult {
+  verdict: GateVerdict;
+  confPct: number;
+  marginPct: number;
+  confPass: boolean;
+  marginPass: boolean;
+  sessionPass: boolean;
+}
+
+function toPct(v: number): number {
+  return v <= 1 ? v * 100 : v;
+}
+
+function evaluateHorizonGate(
+  pred: HorizonPrediction,
+  isRollover: boolean,
+): HorizonGateResult {
+  const p0 = toPct(pred.probs[0] ?? 0);
+  const p2 = toPct(pred.probs[2] ?? 0);
+  const confPct = toPct(pred.confidence ?? 0);
+  const marginPct = Math.abs(p0 - p2);
+
+  const isDirectional = pred.topClass === 0 || pred.topClass === 2;
+  const confPass = isDirectional && confPct >= 45;
+  const marginPass = marginPct >= 15;
+  const sessionPass = !isRollover;
+
+  let verdict: GateVerdict = "BLOCKED";
+  if (confPass && marginPass && sessionPass) {
+    verdict = pred.topClass === 0 ? "ALLOW LONG" : "ALLOW SHORT";
+  }
+
+  return { verdict, confPct, marginPct, confPass, marginPass, sessionPass };
+}
+
+function gateBadgeClass(verdict: GateVerdict): string {
+  if (verdict === "ALLOW LONG") {
+    return "border-[#10B981]/60 bg-[#06281E] text-[#34D399]";
+  }
+  if (verdict === "ALLOW SHORT") {
+    return "border-[#EF4444]/60 bg-[#2A0E12] text-[#F87171]";
+  }
+  return "border-[#2D3748] bg-[#151B28] text-[#8B949E]";
+}
+
 export function RegimeTerminal() {
   const initial = useMemo(() => buildMockSnapshot(), []);
   const [data, setData] = useState<RegimeSnapshot>(initial);
@@ -210,7 +257,17 @@ export function RegimeTerminal() {
   }, []);
 
   const aligned = data.h30.topClass === data.h60.topClass;
-  const isStale = sseState === "DELAYED";
+  const isMarketClosed = data.marketOpen === false;
+  const isStale = !isMarketClosed && sseState === "DELAYED";
+  const isRollover = /rollover/i.test(data.session || "");
+  const gate30 = evaluateHorizonGate(data.h30, isRollover);
+  const gate60 = evaluateHorizonGate(data.h60, isRollover);
+  const gateBoth: GateVerdict =
+    gate30.verdict === "ALLOW LONG" && gate60.verdict === "ALLOW LONG"
+      ? "ALLOW LONG"
+      : gate30.verdict === "ALLOW SHORT" && gate60.verdict === "ALLOW SHORT"
+        ? "ALLOW SHORT"
+        : "BLOCKED";
 
   return (
     <div className="flex min-h-screen flex-col bg-[#0B0E14]">
@@ -362,6 +419,23 @@ export function RegimeTerminal() {
         </div>
       </header>
 
+      {isMarketClosed && (
+        <div
+          role="region"
+          aria-label="Market closed notice"
+          className="flex items-center justify-between gap-3 border-b border-[#334155] bg-[#111827] px-4 py-1.5 text-xs text-[#94A3B8]"
+          style={{ fontFamily: "var(--font-ml-mono), monospace" }}
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <Lock className="h-3.5 w-3.5 text-[#64748B]" />
+            MARKET CLOSED — SHOWING LAST LOCKED SNAPSHOT ({data.barTimeUtc})
+          </div>
+          <span className="text-[11px] text-[#64748B]">
+            XAU/USD REOPENS SUN 23:00 UTC
+          </span>
+        </div>
+      )}
+
       {isStale && (
         <div
           role="region"
@@ -382,6 +456,58 @@ export function RegimeTerminal() {
           </button>
         </div>
       )}
+
+      <section
+        aria-label="Filter Gate Strip"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2638] bg-[#0E131D] px-3 py-1.5 text-[11px] tabular-nums"
+        style={{ fontFamily: "var(--font-ml-mono), monospace" }}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="flex items-center gap-1 font-semibold tracking-wider text-[#8B949E]">
+            <ShieldCheck className="h-3.5 w-3.5 text-[#60A5FA]" />
+            FILTER GATE
+          </span>
+          <span className={`rounded border px-2 py-0.5 font-semibold ${gateBadgeClass(gate30.verdict)}`}>
+            30M: {gate30.verdict}
+          </span>
+          <span className={`rounded border px-2 py-0.5 font-semibold ${gateBadgeClass(gate60.verdict)}`}>
+            60M: {gate60.verdict}
+          </span>
+          <span className={`rounded border px-2 py-0.5 font-bold ${gateBadgeClass(gateBoth)}`}>
+            BOTH: {gateBoth}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[10px]">
+          <span
+            className={`rounded border px-1.5 py-0.5 ${
+              gate30.confPass || gate60.confPass
+                ? "border-[#10B981]/40 text-[#34D399]"
+                : "border-[#1E2638] text-[#8B949E]"
+            }`}
+          >
+            CONF≥45%: 30m {gate30.confPct.toFixed(1)}% · 60m {gate60.confPct.toFixed(1)}%
+          </span>
+          <span
+            className={`rounded border px-1.5 py-0.5 ${
+              gate30.marginPass || gate60.marginPass
+                ? "border-[#10B981]/40 text-[#34D399]"
+                : "border-[#1E2638] text-[#8B949E]"
+            }`}
+          >
+            |P0−P2|≥15%: 30m {gate30.marginPct.toFixed(1)}% · 60m {gate60.marginPct.toFixed(1)}%
+          </span>
+          <span
+            className={`rounded border px-1.5 py-0.5 ${
+              !isRollover
+                ? "border-[#10B981]/40 text-[#34D399]"
+                : "border-[#EF4444]/50 bg-[#2A0E12] text-[#F87171]"
+            }`}
+          >
+            SESSION: {isRollover ? "ROLLOVER BLOCK" : `${data.session} PASS`}
+          </span>
+        </div>
+      </section>
 
       <main className="grid flex-1 grid-cols-1 gap-px bg-[#1E2638] lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
         <ChartCanvas

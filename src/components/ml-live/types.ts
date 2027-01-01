@@ -29,6 +29,7 @@ export interface RegimeSnapshot {
   barTimeUtc: string;
   lastEventUtc: string;
   barLocked: boolean;
+  marketOpen?: boolean;
   session: string;
   ortLatencyMs: number;
   manifestTag: string;
