@@ -35,6 +35,11 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function isStrongBar(b: CandleBar): boolean {
+  if (b.regimeClass === 4) return false;
+  return b.gatePass !== false;
+}
+
 export function ChartCanvas({
   bars,
   horizon,
@@ -47,6 +52,7 @@ export function ChartCanvas({
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const regimeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const fittedOnceRef = useRef(false);
 
   const [show30m, setShow30m] = useState(true);
@@ -143,10 +149,12 @@ export function ChartCanvas({
       let segStart = 0;
       while (segStart < curBars.length) {
         const cls = curBars[segStart].regimeClass;
+        const strong = isStrongBar(curBars[segStart]);
         let segEnd = segStart;
         while (
           segEnd + 1 < curBars.length &&
-          curBars[segEnd + 1].regimeClass === cls
+          curBars[segEnd + 1].regimeClass === cls &&
+          isStrongBar(curBars[segEnd + 1]) === strong
         ) {
           segEnd++;
         }
@@ -170,10 +178,11 @@ export function ChartCanvas({
           const rx = Math.max(0, xLeft);
           const rw = Math.min(plotW, xRight) - rx;
           if (rw > 0) {
-            const alpha = cls === 4 ? 0.06 : 0.16;
-            ctx.fillStyle = hexToRgba(REGIME_META[cls].hex, alpha);
+            const bandAlpha = cls === 4 ? 0.045 : strong ? 0.16 : 0.08;
+            const topAlpha = cls === 4 ? 0.18 : strong ? 0.85 : 0.32;
+            ctx.fillStyle = hexToRgba(REGIME_META[cls].hex, bandAlpha);
             ctx.fillRect(rx, 0, rw, bandBottom);
-            ctx.fillStyle = hexToRgba(REGIME_META[cls].hex, cls === 4 ? 0.25 : 0.65);
+            ctx.fillStyle = hexToRgba(REGIME_META[cls].hex, topAlpha);
             ctx.fillRect(rx, 0, rw, 2);
           }
         }
@@ -357,12 +366,28 @@ export function ChartCanvas({
       priceLineVisible: false,
     });
     volumeSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.82, bottom: 0 },
+      scaleMargins: { top: 0.82, bottom: 0.048 },
+    });
+
+    const regimeSeries = chart.addHistogramSeries({
+      priceFormat: { type: "price", precision: 0, minMove: 1 },
+      priceScaleId: "regime-ribbon",
+      base: 0,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      autoscaleInfoProvider: () => ({
+        priceRange: { minValue: 0, maxValue: 1 },
+      }),
+    });
+    regimeSeries.priceScale().applyOptions({
+      visible: false,
+      scaleMargins: { top: 0.962, bottom: 0 },
     });
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
+    regimeSeriesRef.current = regimeSeries;
 
     const onRangeChange = () => scheduleDraw();
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRangeChange);
@@ -391,6 +416,7 @@ export function ChartCanvas({
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
+      regimeSeriesRef.current = null;
       fittedOnceRef.current = false;
     };
   }, [scheduleDraw]);
@@ -400,7 +426,8 @@ export function ChartCanvas({
     const chart = chartRef.current;
     const candleSeries = candleSeriesRef.current;
     const volumeSeries = volumeSeriesRef.current;
-    if (!chart || !candleSeries || !volumeSeries || bars.length === 0) return;
+    const regimeSeries = regimeSeriesRef.current;
+    if (!chart || !candleSeries || !volumeSeries || !regimeSeries || bars.length === 0) return;
 
     candleSeries.setData(
       bars.map((b) => ({
@@ -421,6 +448,18 @@ export function ChartCanvas({
             ? "rgba(22, 163, 74, 0.42)"
             : "rgba(220, 38, 38, 0.42)",
       }))
+    );
+
+    regimeSeries.setData(
+      bars.map((b) => {
+        const strong = isStrongBar(b);
+        const alpha = b.regimeClass === 4 ? 0.45 : strong ? 0.95 : 0.36;
+        return {
+          time: b.time as UTCTimestamp,
+          value: 1,
+          color: hexToRgba(REGIME_META[b.regimeClass].hex, alpha),
+        };
+      })
     );
 
     if (!fittedOnceRef.current) {
@@ -637,24 +676,7 @@ export function ChartCanvas({
             </span>
           </div>
 
-          <div className="flex items-stretch gap-2">
-            <div className="flex h-6 flex-1 items-stretch gap-[2px] overflow-hidden rounded bg-[#0E131D] p-0.5">
-              {bars.slice(-60).map((b) => (
-                <div
-                  key={b.time}
-                  title={`${fmtUtc(b.time)} · ${REGIME_META[b.regimeClass].label}`}
-                  className="flex-1 rounded-[1px] opacity-85"
-                  style={{ backgroundColor: REGIME_META[b.regimeClass].hex }}
-                />
-              ))}
-            </div>
-            <div
-              className="hidden shrink-0 items-center justify-center rounded border border-dashed border-[#1E2638] bg-[#151B28] px-3 text-[10px] text-[#8B949E] sm:flex"
-              style={{ fontFamily: "var(--font-ml-mono), monospace" }}
-            >
-              FORWARD ATR ZONE
-            </div>
-          </div>
+
         </div>
       </div>
     </section>

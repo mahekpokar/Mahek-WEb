@@ -11,6 +11,10 @@ export interface CandleBar {
   volume: number;
   /** Dominant 30m regime class on that closed bar */
   regimeClass: RegimeClassId;
+  confidence?: number;
+  margin?: number;
+  rollover?: boolean;
+  gatePass?: boolean;
 }
 
 export interface HorizonPrediction {
