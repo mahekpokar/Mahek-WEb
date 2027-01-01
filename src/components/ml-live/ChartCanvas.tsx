@@ -156,8 +156,11 @@ export function ChartCanvas({
           const rx = Math.max(0, xLeft);
           const rw = Math.min(plotW, xRight) - rx;
           if (rw > 0) {
-            ctx.fillStyle = hexToRgba(REGIME_META[cls].hex, 0.065);
+            const alpha = cls === 4 ? 0.06 : 0.16;
+            ctx.fillStyle = hexToRgba(REGIME_META[cls].hex, alpha);
             ctx.fillRect(rx, 0, rw, bandBottom);
+            ctx.fillStyle = hexToRgba(REGIME_META[cls].hex, cls === 4 ? 0.25 : 0.65);
+            ctx.fillRect(rx, 0, rw, 2);
           }
         }
         segStart = segEnd + 1;
