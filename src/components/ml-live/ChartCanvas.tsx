@@ -150,8 +150,22 @@ export function ChartCanvas({
         ) {
           segEnd++;
         }
-        const xLeft = ts.logicalToCoordinate((segStart - 0.5) as Logical);
-        const xRight = ts.logicalToCoordinate((segEnd + 0.5) as Logical);
+        const rawLeft = ts.logicalToCoordinate(segStart as Logical);
+        const rawRight = ts.logicalToCoordinate(segEnd as Logical);
+        const xCenterLeft =
+          rawLeft !== null
+            ? rawLeft
+            : lastX !== null
+              ? lastX - (lastIdx - segStart) * barStep
+              : null;
+        const xCenterRight =
+          rawRight !== null
+            ? rawRight
+            : lastX !== null
+              ? lastX - (lastIdx - segEnd) * barStep
+              : null;
+        const xLeft = xCenterLeft !== null ? xCenterLeft - barStep / 2 : null;
+        const xRight = xCenterRight !== null ? xCenterRight + barStep / 2 : null;
         if (xLeft !== null && xRight !== null && xRight > 0 && xLeft < plotW) {
           const rx = Math.max(0, xLeft);
           const rw = Math.min(plotW, xRight) - rx;
