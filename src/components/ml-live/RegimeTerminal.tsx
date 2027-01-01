@@ -513,8 +513,8 @@ export function RegimeTerminal() {
         <ChartCanvas
           bars={data.bars}
           horizon={horizon}
-          atr30={data.h30.atr}
-          atr60={data.h60.atr}
+          h30={data.h30}
+          h60={data.h60}
           barLocked={barLocked}
         />
 

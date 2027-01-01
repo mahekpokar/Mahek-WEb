@@ -6,7 +6,6 @@ import {
   ColorType,
   CrosshairMode,
   LineStyle,
-  type AutoscaleInfo,
   type IChartApi,
   type ISeriesApi,
   type Logical,
@@ -17,13 +16,14 @@ import {
   REGIME_META,
   type CandleBar,
   type HorizonFilter,
+  type HorizonPrediction,
 } from "./types";
 
 interface ChartCanvasProps {
   bars: CandleBar[];
   horizon: HorizonFilter;
-  atr30: number;
-  atr60: number;
+  h30: HorizonPrediction;
+  h60: HorizonPrediction;
   barLocked: boolean;
 }
 
@@ -40,11 +40,87 @@ function isStrongBar(b: CandleBar): boolean {
   return b.gatePass !== false;
 }
 
+type DirClass = 0 | 1 | 2 | 3;
+
+interface ArrowStyle {
+  dir: "up" | "down";
+  glyphColor: string;
+  textColor: string;
+  borderColor: string;
+  bgColor: string;
+}
+
+function getArrowStyle(cls: DirClass): ArrowStyle {
+  switch (cls) {
+    case 0:
+      return {
+        dir: "up",
+        glyphColor: "rgba(34, 197, 94, 1)",
+        textColor: "#4ADE80",
+        borderColor: "rgba(34, 197, 94, 0.9)",
+        bgColor: "rgba(11, 41, 24, 0.92)",
+      };
+    case 1:
+      return {
+        dir: "up",
+        glyphColor: "rgba(34, 197, 94, 0.5)",
+        textColor: "rgba(74, 222, 128, 0.65)",
+        borderColor: "rgba(34, 197, 94, 0.45)",
+        bgColor: "rgba(11, 41, 24, 0.72)",
+      };
+    case 2:
+      return {
+        dir: "down",
+        glyphColor: "rgba(239, 68, 68, 1)",
+        textColor: "#F87171",
+        borderColor: "rgba(239, 68, 68, 0.9)",
+        bgColor: "rgba(45, 15, 18, 0.92)",
+      };
+    case 3:
+      return {
+        dir: "down",
+        glyphColor: "rgba(239, 68, 68, 0.5)",
+        textColor: "rgba(248, 113, 113, 0.65)",
+        borderColor: "rgba(239, 68, 68, 0.45)",
+        bgColor: "rgba(45, 15, 18, 0.72)",
+      };
+  }
+}
+
+function resolveDirection(pred: HorizonPrediction): {
+  dirCls: DirClass;
+  side: "above" | "below";
+  pct: number;
+  isChopDominant: boolean;
+} {
+  const isChopDominant = pred.topClass === 4;
+  let dirCls: DirClass;
+
+  if (pred.topClass !== 4) {
+    dirCls = pred.topClass;
+  } else {
+    let best: DirClass = 0;
+    for (const c of [1, 2, 3] as DirClass[]) {
+      if (pred.probs[c] > pred.probs[best]) {
+        best = c;
+      }
+    }
+    dirCls = best;
+  }
+
+  return {
+    dirCls,
+    side: dirCls === 0 || dirCls === 1 ? "above" : "below",
+    pct: pred.probs[dirCls],
+    isChopDominant,
+  };
+}
+
 export function ChartCanvas({
   bars,
   horizon,
-  atr30,
-  atr60,
+  h30,
+  h60,
   barLocked,
 }: ChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -55,8 +131,6 @@ export function ChartCanvas({
   const regimeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const fittedOnceRef = useRef(false);
 
-  const [show30m, setShow30m] = useState(true);
-  const [show60m, setShow60m] = useState(true);
   const [showShading, setShowShading] = useState(true);
   const [hovered, setHovered] = useState<CandleBar | null>(null);
 
@@ -65,19 +139,15 @@ export function ChartCanvas({
   const stateRef = useRef({
     bars,
     horizon,
-    atr30,
-    atr60,
-    show30m,
-    show60m,
+    h30,
+    h60,
     showShading,
   });
   stateRef.current = {
     bars,
     horizon,
-    atr30,
-    atr60,
-    show30m,
-    show60m,
+    h30,
+    h60,
     showShading,
   };
 
@@ -91,10 +161,8 @@ export function ChartCanvas({
     const {
       bars: curBars,
       horizon: curHorizon,
-      atr30: curAtr30,
-      atr60: curAtr60,
-      show30m: curShow30,
-      show60m: curShow60,
+      h30: curH30,
+      h60: curH60,
       showShading: curShading,
     } = stateRef.current;
 
@@ -195,7 +263,6 @@ export function ChartCanvas({
       return;
     }
 
-    const lastClose = curBars[lastIdx].close;
     const dividerX = Math.round(lastX + barStep * 0.65) + 0.5;
 
     // 2. Forward Projection Zone Divider
@@ -211,61 +278,109 @@ export function ChartCanvas({
       ctx.restore();
     }
 
-    // 3. Forward ATR-Scaled Regime Envelope Boxes (+30m and +60m)
-    const showBox30 =
-      curShow30 && (curHorizon === "30m" || curHorizon === "both");
-    const showBox60 =
-      curShow60 && (curHorizon === "60m" || curHorizon === "both");
+    // 3. Last-candle 30m / 60m direction arrow pills
+    if (lastX >= -40 && lastX <= plotW + 40) {
+      const lastBar = curBars[lastIdx];
+      const yHigh = candleSeries.priceToCoordinate(lastBar.high);
+      const yLow = candleSeries.priceToCoordinate(lastBar.low);
 
-    const boxW = Math.max(54, Math.min(76, Math.round(barStep * 4.4)));
-    const boxGap = 10;
+      if (yHigh !== null && yLow !== null) {
+        const aboveList: HorizonPrediction[] = [];
+        const belowList: HorizonPrediction[] = [];
+        const show30 = curHorizon === "30m" || curHorizon === "both";
+        const show60 = curHorizon === "60m" || curHorizon === "both";
 
-    const drawBox = (
-      x: number,
-      atr: number,
-      strokeColor: string,
-      topLabel: string,
-      topTextColor: string,
-      botLabel: string
-    ) => {
-      const yTop = candleSeries.priceToCoordinate(lastClose + atr);
-      const yBot = candleSeries.priceToCoordinate(lastClose - atr);
-      if (yTop === null || yBot === null) return;
+        if (show30) {
+          const r30 = resolveDirection(curH30);
+          (r30.side === "above" ? aboveList : belowList).push(curH30);
+        }
+        if (show60) {
+          const r60 = resolveDirection(curH60);
+          (r60.side === "above" ? aboveList : belowList).push(curH60);
+        }
 
-      const top = Math.min(yTop, yBot);
-      const h = Math.max(20, Math.abs(yBot - yTop));
+        const pillH = 20;
+        const wickGap = 8;
+        const stackGap = 4;
+        const minTop = 6;
+        const maxBottom = Math.floor(plotH * 0.80);
 
-      ctx.save();
-      ctx.fillStyle = hexToRgba(strokeColor, 0.09);
-      ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = 1.25;
-      ctx.setLineDash([4, 3]);
+        const drawPill = (pred: HorizonPrediction, pillY: number) => {
+          const resolved = resolveDirection(pred);
+          const style = getArrowStyle(resolved.dirCls);
+          const label = `${pred.horizon} ${Math.round(resolved.pct)}%`;
+          ctx.save();
+          ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+          const padX = 7;
+          const glyphW = 8;
+          const glyphGap = 5;
+          const textW = ctx.measureText(label).width;
+          const pillW = Math.ceil(padX + glyphW + glyphGap + textW + padX);
+          const pillX = Math.max(
+            4,
+            Math.min(plotW - pillW - 4, Math.round(dividerX + 6))
+          );
 
-      ctx.beginPath();
-      ctx.roundRect(x, top, boxW, h, 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.setLineDash([]);
+          ctx.fillStyle = style.bgColor;
+          ctx.strokeStyle = style.borderColor;
+          ctx.lineWidth = 1;
+          ctx.setLineDash(resolved.isChopDominant ? [2, 2] : []);
+          ctx.beginPath();
+          ctx.roundRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.setLineDash([]);
 
-      ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
-      ctx.fillStyle = topTextColor;
-      ctx.fillText(topLabel, x + 7, top + 16);
+          // Crisp geometric arrow (immune to font baseline shifts)
+          const gx = pillX + padX + glyphW / 2;
+          const gy = pillY + pillH / 2;
+          ctx.fillStyle = style.glyphColor;
+          ctx.beginPath();
+          if (style.dir === "up") {
+            ctx.moveTo(gx, gy - 4);
+            ctx.lineTo(gx + 4, gy + 3);
+            ctx.lineTo(gx - 4, gy + 3);
+          } else {
+            ctx.moveTo(gx, gy + 4);
+            ctx.lineTo(gx + 4, gy - 3);
+            ctx.lineTo(gx - 4, gy - 3);
+          }
+          ctx.closePath();
+          ctx.fill();
 
-      if (h > 36) {
-        ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
-        ctx.fillStyle = "#8B949E";
-        ctx.fillText(botLabel, x + 7, top + h - 8);
+          ctx.fillStyle = style.textColor;
+          ctx.textBaseline = "middle";
+          ctx.textAlign = "left";
+          ctx.fillText(label, pillX + padX + glyphW + glyphGap, gy + 0.5);
+          ctx.restore();
+        };
+
+        if (aboveList.length > 0) {
+          const n = aboveList.length;
+          const totalH = n * pillH + (n - 1) * stackGap;
+          const topOfStack = Math.max(
+            minTop,
+            Math.min(yHigh - wickGap - totalH, maxBottom - totalH)
+          );
+          aboveList.forEach((pred, i) => {
+            // index 0 (30m) sits closest to the wick
+            drawPill(pred, Math.round(topOfStack + (n - 1 - i) * (pillH + stackGap)));
+          });
+        }
+
+        if (belowList.length > 0) {
+          const n = belowList.length;
+          const totalH = n * pillH + (n - 1) * stackGap;
+          const topOfStack = Math.max(
+            minTop,
+            Math.min(yLow + wickGap, maxBottom - totalH)
+          );
+          belowList.forEach((pred, i) => {
+            // index 0 (30m) sits closest to the wick
+            drawPill(pred, Math.round(topOfStack + i * (pillH + stackGap)));
+          });
+        }
       }
-      ctx.restore();
-    };
-
-    let nextX = Math.round(dividerX + 10);
-    if (showBox30) {
-      drawBox(nextX, curAtr30, "#38BDF8", "+30m", "#7DD3FC", "±1.0 ATR");
-      nextX += boxW + boxGap;
-    }
-    if (showBox60) {
-      drawBox(nextX, curAtr60, "#D97706", "+60m", "#FBBF24", "±1.5 ATR");
     }
 
     ctx.restore();
@@ -331,32 +446,6 @@ export function ChartCanvas({
       wickDownColor: "#DC2626",
       priceLineColor: "#38BDF8",
       priceLineStyle: LineStyle.Dotted,
-      autoscaleInfoProvider: (
-        original: () => AutoscaleInfo | null
-      ): AutoscaleInfo | null => {
-        const res = original();
-        if (!res) return res;
-        const s = stateRef.current;
-        if (s.bars.length === 0) return res;
-
-        const lastClose = s.bars[s.bars.length - 1].close;
-        let maxAtr = 0;
-        if (s.show30m && (s.horizon === "30m" || s.horizon === "both")) {
-          maxAtr = Math.max(maxAtr, s.atr30);
-        }
-        if (s.show60m && (s.horizon === "60m" || s.horizon === "both")) {
-          maxAtr = Math.max(maxAtr, s.atr60);
-        }
-        if (maxAtr <= 0) return res;
-
-        return {
-          ...res,
-          priceRange: {
-            minValue: Math.min(res.priceRange.minValue, lastClose - maxAtr - 0.6),
-            maxValue: Math.max(res.priceRange.maxValue, lastClose + maxAtr + 0.6),
-          },
-        };
-      },
     });
 
     const volumeSeries = chart.addHistogramSeries({
@@ -487,11 +576,10 @@ export function ChartCanvas({
     };
   }, [bars, scheduleDraw]);
 
-  // 3. Re-scale & redraw when envelope toggles or horizon change
+  // 3. Redraw overlay when horizon, shading, or latest predictions change
   useEffect(() => {
-    chartRef.current?.priceScale("right").applyOptions({ autoScale: true });
     scheduleDraw();
-  }, [horizon, show30m, show60m, showShading, atr30, atr60, scheduleDraw]);
+  }, [horizon, showShading, h30, h60, scheduleDraw]);
 
   const zoom = (delta: number) => {
     const ts = chartRef.current?.timeScale();
@@ -583,30 +671,6 @@ export function ChartCanvas({
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setShow30m((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium transition-colors ${
-              show30m
-                ? "border-[#38BDF8] bg-[#0B2536] text-[#7DD3FC]"
-                : "border-[#1E2638] bg-[#151B28] text-[#8B949E]"
-            }`}
-          >
-            <span className="h-2 w-2 rounded-sm bg-[#38BDF8]" />
-            30m Envelope
-          </button>
-          <button
-            type="button"
-            onClick={() => setShow60m((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium transition-colors ${
-              show60m
-                ? "border-[#D97706] bg-[#2B1B08] text-[#FBBF24]"
-                : "border-[#1E2638] bg-[#151B28] text-[#8B949E]"
-            }`}
-          >
-            <span className="h-2 w-2 rounded-sm bg-[#D97706]" />
-            60m Envelope
-          </button>
-          <button
-            type="button"
             onClick={() => setShowShading((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium transition-colors ${
               showShading
@@ -632,9 +696,6 @@ export function ChartCanvas({
             className="pointer-events-none absolute right-20 top-2 z-10 flex flex-col items-end gap-1 text-[11px]"
             style={{ fontFamily: "var(--font-ml-mono), monospace" }}
           >
-            <span className="rounded border border-[#1E2638] bg-[#111622]/90 px-2 py-0.5 text-[#8B949E]">
-              ATR Envelope (Not Price Target)
-            </span>
             <span
               className={`rounded border px-2 py-0.5 ${
                 barLocked
